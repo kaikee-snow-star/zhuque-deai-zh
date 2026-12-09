@@ -37,6 +37,7 @@
 ## 案例与证据
 
 - [2026 热梗盘点：847 字清单体，7 轮改到人工档](examples/2026-hot-memes-case.md) —— 完整复盘七轮改动、每轮分数与切片变化，含无效回退的一轮
+- [5 个体裁的回归样例](examples/skill-test/README.md) —— 清单、数据、文学、种草、论证各一篇，含两篇负例：数据稿改写后反而升分、名篇仿写不换语域几乎不动
 - [最终稿全文](examples/2026-hot-memes-final.md)
 - [逐版实测阶梯](references/measurements.md) —— 热梗、论证、文学、小红书四条线的单次读数与对照实验
 - [完整无效手段](references/pitfalls.md) —— 措辞、结构、产品、体裁四层的失败清单
