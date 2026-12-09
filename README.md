@@ -38,7 +38,7 @@
 把本目录放到 Claude Code 的技能目录下即可被发现：
 
 ```bash
-git clone <repo-url> ~/.claude/skills/zhuque-deai-zh
+git clone https://github.com/kaikee-snow-star/zhuque-deai-zh.git ~/.claude/skills/zhuque-deai-zh
 ```
 
 脚本依赖 Python 3.8+ 与 `requests`：
