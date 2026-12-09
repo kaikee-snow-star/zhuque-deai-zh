@@ -22,6 +22,54 @@ description: Use when 中文文本被朱雀/腾讯AI检测判为"疑似AI"或"AI
 - 需要伪造作者经历、数据、案例才能降分的——不做，换真实材料或换体裁。
 - 只想"改两个词交差"的——无效，别浪费检测次数。
 
+### 改稿边界（保真优先）
+
+朱雀的判定标准是不公开的盲盒：同一篇多次读数有 ±0.04 噪声，模型和阈值还会更新，不存在"永久有效的过检写法"。所以**分数只用来定位问题段，不能当验收标准**。
+
+强行压分最常见的三种损伤：
+
+- **语义断点**：为了拉长或打散句子，把因果链拆断，读起来一跳一跳。
+- **表达偏移**：人称、语气、立场被换成"更像人"的模板，作者的声音没了。
+- **重点改变**：为了塞私有细节，把原论点稀释成背景。
+
+每轮改完对照原稿问三句，任一为否就回退这一轮：
+
+1. 中心论点还是原来那个吗？
+2. 关键事实、数字、因果链有没有被改坏？
+3. 作者还认不认这是自己写的？
+
+| 默认不可动 | 默认可动 | 必须先问作者 |
+|---|---|---|
+| 中心论点、结论 | 过渡句、连接词 | 人称（我/你/他） |
+| 关键事实与数字 | 举例方式、句长节奏 | 立场强度、褒贬 |
+| 作者点名要保留的句子 | 段落切分、语域 | 删段、换体裁 |
+
+## 输入与输出
+
+**输入**：文件或直接文本都行。
+
+- 用户给文件路径 → 读该文件，原文保持不动。
+- 用户直接粘贴文本 → 直接以粘贴内容为输入，不要求先存盘。
+
+**输出**：定稿必须落到本地文件，不能只在对话里贴一段。
+
+- 源文件输入 → 同目录 `<原名>.deai.md`
+- 直接文本输入 → `./out/deai-YYYYMMDD-HHMM.md`，或用户指定路径
+- 同名已存在 → 加 `-2`、`-3`，绝不覆盖
+- 中间轮次默认不存；作者要对比时再存 `<原名>.roundN.md`
+
+保存后先用 `ls` 或 `Read` 确认存在，再报告绝对路径。
+
+```bash
+python scripts/zhuque_check.py article.md              # 文件
+python scripts/zhuque_check.py --text "直接粘贴的文本"   # 直接文本
+
+# 同一案例逐轮记录（原始分 -> 每轮分）
+python scripts/zhuque_check.py 原文.md      --case 我的稿 --stage baseline
+python scripts/zhuque_check.py 第一轮.md    --case 我的稿 --stage round1
+python scripts/run_summary.py --case 我的稿   # 汇总原始分与最新分
+```
+
 ## 一、读报告
 
 入口 `https://matrix.tencent.com/ai-detect/`（免费，未登录 5 次/天，登录 20 次/天）。官方说明见 [EdgeOne Makers 使用朱雀模型](https://cloud.tencent.com/document/product/1552/137539)。认准 `tencent.com` 域名，付费"包过"站点一律绕开。
@@ -41,17 +89,29 @@ description: Use when 中文文本被朱雀/腾讯AI检测判为"疑似AI"或"AI
 `scripts/zhuque_check.py` 直接调朱雀接口，逐片段返回分数，不占网页次数。
 
 ```bash
-# macOS / Linux / Git Bash
-export ZHUQUE_API_KEY=<key>
+# 方式一：环境变量（优先级最高）
+export ZHUQUE_API_KEY=<key>        # macOS / Linux / Git Bash
+set ZHUQUE_API_KEY=<key>           # Windows cmd
 
-# Windows cmd
-set ZHUQUE_API_KEY=<key>
+# 方式二：技能根目录 config.local.json（已被 .gitignore 忽略）
+cp config.example.json config.local.json   # 再把 api_key 换成自己的
 
 python scripts/zhuque_check.py 文章.md
 python scripts/zhuque_check.py 文章.md --no-merge   # 逐段定位
 ```
 
-Key 只放环境变量。官方额度：EdgeOne Makers 每月 50 万 token 免费；Key 在 [EdgeOne 控制台](https://console.cloud.tencent.com/edgeone/makers?tab=models&subTab=apikey) 创建。
+Key 读取顺序：`ZHUQUE_API_KEY` > `<技能根>/config.local.json` > `~/.zhuque-deai-zh/config.json`。官方额度：EdgeOne Makers 每月 50 万 token 免费；Key 在 [EdgeOne 控制台](https://console.cloud.tencent.com/edgeone/makers?tab=models&subTab=apikey) 创建。
+
+**运行记录（默认开启）**：每次检测在 `runs/` 下落一个目录，内含 `text.md`（当次检测文本）、`response.json`（原始返回）、`summary.md`（分值与逐段表），并向 `runs/index.jsonl` 追加一行。用 `--case` 把同一稿的多轮串起来，`run_summary.py` 直接给出**原始分 → 最新分**。`--stage` 标轮次（baseline / round1 / round2），`--no-record` 关闭记录，`--record-dir` 换目录。
+
+```bash
+python scripts/zhuque_check.py 原文.md --case 我的稿 --stage baseline
+python scripts/zhuque_check.py 改稿.md --case 我的稿 --stage round1
+python scripts/run_summary.py --case 我的稿          # 原始分 -> 最新分
+python scripts/run_summary.py --verbose              # 列出每一轮
+```
+
+记录里同时保存原始分 `max_conf`（最高片段）与 `mean_conf`，不要用圆环百分比代替。`runs/` 与 `config.local.json` 都不得提交；Key 是明文存储，泄露后立刻轮换。
 
 | API 字段 | 含义 |
 |---|---|
@@ -82,7 +142,11 @@ Key 只放环境变量。官方额度：EdgeOne Makers 每月 50 万 token 免�
 
 **4. 到交付线就停**：最高片段 **≤ 0.7** 即交作者确认；只有作者明确要求"必须全人工"时，才继续改到所有片段 < 0.5。
 
-**止损线（重要）**：最高片段降到 ≤ 0.7 就交付，不要自动往 0.5 以下磨。想继续改，先说明"还要动哪几段、可能损失什么"，由作者点头后再动手。改写轮次越多，作者的用词、语气、节奏被替换得越多——**越改越变味**。分数是手段，不是目的。
+**5. 一轮一停**：每轮只做一次改动，改完立即停，报告"动了哪几段 / 分数变化 / 损失了什么"。作者明确说"继续"才进下一轮，禁止自动连改。
+
+**轮次上限**：默认 3 轮；第 4 轮起需作者逐轮授权，硬上限 6 轮。超过就停，改讨论换策略，不再继续磨字。
+
+**止损线（重要）**：最高片段降到 ≤ 0.7 就交付，不要自动往 0.5 以下磨。想继续改，先说明"还要动哪几段、可能损失什么"，由作者点头后再动手。改写轮次越多，作者的用词、语气、节奏被替换得越多——**越改越变味**。分数是手段，不是目的。**回退优先于降分**：某一轮把论点、事实或作者语气改偏了，哪怕分数更低，也退回上一版。
 
 **锚点会迁移**：修好开头，最高分往往跑到结尾；改完中段，最高分可能移到收束段。每轮先读报告重新定位，别沿用上一轮假设。高频规律是——**越靠近"数据罗列 + 结论"的段落，分越高**。
 
@@ -146,6 +210,7 @@ Key 只放环境变量。官方额度：EdgeOne Makers 每月 50 万 token 免�
 3. **短文本**：篇幅过短会被切成单片段，一次定生死。优先加长；文学稿 600–800 字较稳，超过 ~900 字反而并段回弹。
 4. **追满分是无底洞**：到交付线就停，不要跟噪声较劲。
 5. **越改越变味**：3 轮后把稿子和原稿并排读；不像同一个人写的就停手，把选择权交回作者。默认交付线是 **≤ 0.7**，不是 0.5。
+6. **标准漂移**：朱雀的模型和阈值会更新，今天的分数不保证明天复现。检测标准是不公开的盲盒，别把某次读数当永久结论；保真和可读优先，过检是副产品。
 
 ## 七、诚实边界
 
