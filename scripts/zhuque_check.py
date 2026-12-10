@@ -9,11 +9,17 @@ Usage:
   python scripts/zhuque_check.py --text "直接粘贴的文本"
   python scripts/zhuque_check.py article.md --no-merge   # per-block diagnosis
   python scripts/zhuque_check.py article.md --json       # raw response
+  python scripts/zhuque_check.py article.md --threshold 0.5   # strict human line
 
 Key lookup order:
   1. ZHUQUE_API_KEY environment variable
   2. <skill>/config.local.json  {"api_key": "..."}
   3. ~/.zhuque-deai-zh/config.json
+
+Delivery line (threshold):
+  default 0.7 (the skill's delivery line). Override with --threshold,
+  or "threshold" in the same config file. <0.5 is the human band;
+  0.5-0.7 passes delivery but is still labeled "suspected AI".
 
 Every run is recorded under runs/ by default (text.md, response.json,
 summary.md, and index.jsonl). Use --no-record to disable.
@@ -45,16 +51,36 @@ CONFIG_PATHS = [
     Path(__file__).resolve().parent.parent / "config.local.json",
     Path.home() / ".zhuque-deai-zh" / "config.json",
 ]
+DEFAULT_THRESHOLD = 0.7
 
 
 def hanzi_count(s):
     return len(re.findall(r"[一-鿿]", s))
 
 
-def load_key():
-    key = (os.environ.get("ZHUQUE_API_KEY") or "").strip()
-    if key:
-        return key
+def ring_text(ratio):
+    """Render labels_ratio in semantic order: human, suspected, AI feature."""
+    order = [0, 2, 1]
+    parts = []
+    for key in order:
+        value = ratio.get(str(key), ratio.get(key))
+        if value is not None:
+            parts.append("%s %.1f%%" % (LABELS[key], float(value) * 100))
+    for key, value in sorted(ratio.items(), key=lambda kv: str(kv[0])):
+        if str(key) in ("0", "1", "2"):
+            continue
+        parts.append("%s %.1f%%" % (LABELS.get(key, key), float(value) * 100))
+    return "  ".join(parts)
+
+
+def load_config():
+    """Merge config files, earlier paths win per key.
+
+    Merging (instead of returning the first file) keeps a key from a later
+    file usable when an earlier file only sets other keys, e.g. a local
+    config that sets threshold but relies on ~/.zhuque-deai-zh for the key.
+    """
+    merged = {}
     for path in CONFIG_PATHS:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -62,13 +88,39 @@ def load_key():
             continue
         except (OSError, ValueError) as exc:
             raise SystemExit("failed to read %s: %s" % (path, exc))
-        key = (data.get("api_key") or "").strip()
-        if key:
-            return key
+        if not isinstance(data, dict):
+            raise SystemExit("%s must contain a JSON object" % path)
+        for key, value in data.items():
+            if isinstance(value, str) and not value.strip():
+                continue  # an empty value must not mask a later file's value
+            merged.setdefault(key, value)
+    return merged
+
+
+def load_key(config):
+    key = (os.environ.get("ZHUQUE_API_KEY") or "").strip()
+    if key:
+        return key
+    key = (config.get("api_key") or "").strip()
+    if key:
+        return key
     raise SystemExit(
         "ZHUQUE_API_KEY is not set and no local config found. "
         "Set the env var or create config.local.json with {\"api_key\": \"...\"}"
     )
+
+
+def resolve_threshold(cli_value, config):
+    value = cli_value
+    if value is None:
+        value = config.get("threshold", DEFAULT_THRESHOLD)
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        raise SystemExit("threshold must be a number between 0 and 1")
+    if not 0 < value < 1:
+        raise SystemExit("threshold must be between 0 and 1 (got %s)" % value)
+    return value
 
 
 def safe_name(s):
@@ -76,7 +128,7 @@ def safe_name(s):
 
 
 def record_run(record_dir, case, stage, source, text, data,
-               segs, ratio, worst, max_conf, mean_conf):
+               segs, ratio, worst, max_conf, mean_conf, threshold):
     now = datetime.now()
     run_dir = Path(record_dir) / ("%s_%s_%s" % (
         now.strftime("%Y%m%d-%H%M%S-%f"), safe_name(case), safe_name(stage)))
@@ -95,9 +147,9 @@ def record_run(record_dir, case, stage, source, text, data,
         % (len(text), hanzi_count(text), len(segs)),
         "- max_conf: %.4f" % max_conf,
         "- mean_conf: %.4f" % mean_conf,
-        "- labels_ratio: %s" % "  ".join(
-            "%s %.1f%%" % (LABELS.get(int(k), k), float(v) * 100)
-            for k, v in sorted(ratio.items())),
+        "- threshold: %.2f (%s)" % (
+            threshold, "通过" if max_conf <= threshold else "未达交付线"),
+        "- labels_ratio: %s" % ring_text(ratio),
     ]
     if worst:
         lines.append("- worst: #%s AIGC %.4f [%s]" % (
@@ -129,6 +181,8 @@ def record_run(record_dir, case, stage, source, text, data,
         "hanzi": hanzi_count(text),
         "max_conf": round(max_conf, 4),
         "mean_conf": round(mean_conf, 4),
+        "threshold": round(threshold, 2),
+        "passed": max_conf <= threshold,
         "labels_ratio": ratio,
         "run_dir": str(run_dir),
     }
@@ -152,6 +206,8 @@ def main():
     ap.add_argument("--allow-endpoint", action="store_true",
                     help="allow sending the API key to a non-official endpoint (dangerous)")
     ap.add_argument("--timeout", type=int, default=60)
+    ap.add_argument("--threshold", type=float, default=None,
+                    help="delivery line for max segment conf (default: config, else 0.7)")
     ap.add_argument("--case", help="case label for the run log (default: file stem or inline)")
     ap.add_argument("--stage", default="check",
                     help="stage label, e.g. baseline / round1 / round2")
@@ -165,7 +221,9 @@ def main():
     if args.path is not None and args.text is not None:
         raise SystemExit("provide only one input: a file path or --text")
 
-    key = load_key()
+    config = load_config()
+    key = load_key(config)
+    threshold = resolve_threshold(args.threshold, config)
 
     if not args.endpoint.startswith(OFFICIAL_PREFIX) and not args.allow_endpoint:
         raise SystemExit(
@@ -209,6 +267,11 @@ def main():
         raise SystemExit(1)
 
     segs = data.get("segment_labels") or []
+    if not segs:
+        print("response has no segment_labels; refusing to report a pass:",
+              file=sys.stderr)
+        print(json.dumps(data, ensure_ascii=False)[:1000], file=sys.stderr)
+        raise SystemExit(1)
     ratio = data.get("labels_ratio") or {}
     worst = max(segs, key=lambda s: float(s.get("conf", 0)), default=None)
     confs = [float(s.get("conf", 0)) for s in segs]
@@ -218,15 +281,15 @@ def main():
 
     if not args.no_record:
         run_dir = record_run(args.record_dir, case, args.stage, source, text,
-                             data, segs, ratio, worst, max_conf, mean_conf)
+                             data, segs, ratio, worst, max_conf, mean_conf,
+                             threshold)
         print("record  : %s" % run_dir, file=sys.stderr if args.json else sys.stdout)
 
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
         return
 
-    share = "  ".join("%s %.1f%%" % (LABELS.get(int(k), k), float(v) * 100)
-                      for k, v in sorted(ratio.items()))
+    share = ring_text(ratio)
 
     print("source  : %s" % source)
     print("chars   : %d | hanzi: %d | segments: %d" % (len(text), hanzi_count(text), len(segs)))
@@ -236,6 +299,8 @@ def main():
         print("worst   : #%s  AIGC %.4f  [%s]"
               % (worst.get("order"), float(worst.get("conf", 0)),
                  LABELS.get(worst.get("label"), worst.get("label"))))
+    print("line    : %.2f  ->  %s"
+          % (threshold, "通过" if max_conf <= threshold else "未达交付线"))
     print()
 
     for idx, seg in enumerate(segs, 1):
@@ -249,7 +314,8 @@ def main():
         body = seg.get("text", "")
         print("#%-2s  AIGC %.4f  %-4s  %d字符/%d汉字  pos [%d, %d)  %s"
               % (order, conf, label, len(body), hanzi_count(body),
-                 start, start + length, "  <-- 超过 0.5" if conf >= 0.5 else ""))
+                 start, start + length,
+                 "  <-- 超过 %.2f" % threshold if conf > threshold else ""))
         print("     " + body[:48].replace("\n", " / "))
     print()
     print("note: position is [start, length]; segment conf is the score; "

@@ -36,6 +36,19 @@ def fmt(v):
         return "-"
 
 
+def pass_text(row):
+    """Return the delivery-line status, including rows written before `passed` existed."""
+    if "passed" in row:
+        return "过线" if row["passed"] else "未过线"
+    if "threshold" in row:
+        try:
+            passed = float(row["max_conf"]) <= float(row["threshold"])
+        except (TypeError, ValueError, KeyError):
+            return "-"
+        return "过线" if passed else "未过线"
+    return "-"
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -59,12 +72,16 @@ def main():
     for case, runs in cases.items():
         runs.sort(key=lambda r: r.get("time", ""))
         print("== %s ==" % case)
-        shown = runs if args.verbose else [runs[0], runs[-1]]
+        if args.verbose or len(runs) == 1:
+            shown = runs
+        else:
+            shown = [runs[0], runs[-1]]
         for r in shown:
-            print("  %-19s %-8s max %s  mean %s  %s字/%s汉字" % (
+            print("  %-19s %-8s max %s  mean %s  %s字/%s汉字  %s" % (
                 r.get("time", "?"), r.get("stage", "?"),
                 fmt(r.get("max_conf")), fmt(r.get("mean_conf")),
-                r.get("chars", "?"), r.get("hanzi", "?")))
+                r.get("chars", "?"), r.get("hanzi", "?"),
+                pass_text(r)))
         if len(runs) > 1:
             print("  %-19s %-8s max %s  (原始 -> 最新)" % (
                 "", "delta",

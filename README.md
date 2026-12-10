@@ -36,6 +36,8 @@
 
 只看圆环会误判"没有进步"，必须盯片段表的 AIGC 值。
 
+**交付线默认 0.7**：最高片段 ≤0.7 即视为可交付。0.5–0.7 属于"过线但仍标疑似 AI"，脚本会照 `label` 标出来。想按更严格的线跑，用 `--threshold 0.5` 或在配置文件里写 `"threshold": 0.5`。
+
 ## 执行原理
 
 本技能不是语义润色器，而是用统计特征对抗统计分类器。它由三层组成。
@@ -71,7 +73,7 @@
 
 | 案例 | 分数路径 | 说明 |
 |---|---|---|
-| 01 清单 | 0.9952 → 0.9534 → 0.9832 → 0.9753 → 0.5877（换人物，回退）→ 0.7154 → **0.6105** | 标点与口语短语微调压到 0.6105；清单体仍高于 0.5 |
+| 01 清单 | 0.9952 → 0.9534 → 0.9832 → 0.9753 → 0.5877（换人物，回退）→ 0.7154 → **0.6105**（保真；作者另行授权虚构一句细节后 0.5710） | 标点与口语短语微调压到 0.6105；清单体仍高于 0.5 |
 | 02 数据报告 | 0.9759 → 0.9911 → 0.9927 → 0.9909 → 0.6436（改数字，回退）→ 0.9803 → 0.6153 → **0.5453** | 冒号改逗号 + 去口语赘词，数字全保留，触底 0.5453 |
 | 03 抒情散文 | 0.9999 → 0.9997 → 0.9999 → 0.9997 → 0.6417（换事件，回退）→ 0.9982 → 0.9987 → 0.7249（授权换事件）→ 0.7176（保真版）→ 0.5800（授权换语域）→ **0.4776**（减法微调） | 保真微调停在 0.72；授权把旧书店整体换成当代出租屋 + 笔记本后，靠删冗余进人工档 |
 | 04 小红书 | 0.9997 → 0.9251 → 0.8637 → 0.9578 → 0.6640（改结论，回退）→ 0.9989（保真版反弹）→ 0.9939 → 0.7831 → 0.6712 → 0.5298 → **0.4751** | 冒号改逗号 + 删一处手套描写，进人工档 |
@@ -147,6 +149,7 @@
 - [完整无效手段](references/pitfalls.md) —— 措辞、结构、产品、体裁四层的失败清单
 - [收敛规律与平台细节](references/convergence.md) —— 饱和区、数据稿、文学线、改字跳变
 - [技能测试场景](tests/scenarios.md) —— 修改技能后按行为回归，重点测饱和语域、数据稿、止损线与合规边界
+- [脚本单测](tests/test_zhuque_check.py) —— 覆盖配置合并、阈值解析、空片段与圆环顺序，不调 API：`python -m unittest discover -s tests`
 
 ## 安装
 
@@ -182,15 +185,17 @@ set ZHUQUE_API_KEY=<your-key>         # Windows cmd
 # 方式二：技能根目录 config.local.json（明文，已被 .gitignore 忽略）
 cp config.example.json config.local.json
 # 编辑 config.local.json，把 api_key 换成自己的
+# threshold 默认 0.7，想更严格就改小（0.5 = 人工档）
 ```
 
-Key 读取顺序：`ZHUQUE_API_KEY` 环境变量 > `<技能根>/config.local.json` > `~/.zhuque-deai-zh/config.json`。脚本默认只向官方 EdgeOne 网关发送 Key；如果 `--endpoint` 指向其他地址，必须显式加 `--allow-endpoint`，否则直接拒绝。
+Key 读取顺序：`ZHUQUE_API_KEY` 环境变量 > `<技能根>/config.local.json` > `~/.zhuque-deai-zh/config.json`。阈值读取顺序：`--threshold` 命令行 > 同一配置文件的 `threshold` > 默认 `0.7`。运行记录里会同时写入当次阈值和是否过线。脚本默认只向官方 EdgeOne 网关发送 Key；如果 `--endpoint` 指向其他地址，必须显式加 `--allow-endpoint`，否则直接拒绝。
 
 ```bash
 python scripts/zhuque_check.py article.md
 python scripts/zhuque_check.py --text "直接粘贴的文本"   # 不落盘，直接查
 python scripts/zhuque_check.py article.md --no-merge   # 逐段定位，看哪一段最硬
 python scripts/zhuque_check.py article.md --json       # 原始响应
+python scripts/zhuque_check.py article.md --threshold 0.5   # 按人工档卡线
 ```
 
 ### 运行记录
@@ -251,18 +256,22 @@ python scripts/run_summary.py --verbose          # 列出每一轮
 zhuque-deai-zh/
 ├── SKILL.md              # 去 AI 味的方法论（迭代循环、杠杆、边界）
 ├── README.md
+├── LICENSE               # MIT
+├── .gitattributes        # 统一换行符，避免 CRLF 警告
 ├── config.example.json   # Key 配置模板（复制成 config.local.json）
 ├── config.local.json     # 本地 Key，明文，已忽略，不提交
 ├── runs/                 # 运行记录，已忽略，不提交
 ├── examples/
 │   ├── 2026-hot-memes-case.md    # 七轮实战复盘
-│   └── 2026-hot-memes-final.md   # 最终稿全文
+│   ├── 2026-hot-memes-final.md   # 最终稿全文
+│   └── skill-test/               # 五篇样例：输入、早期稿、本地指纹
 ├── references/
 │   ├── measurements.md   # 逐版实测阶梯与对照数据（证据，非方法）
 │   ├── pitfalls.md       # 完整无效手段清单
 │   └── convergence.md    # 收敛规律与平台细节
 ├── tests/
-│   └── scenarios.md      # 技能级回归场景
+│   ├── scenarios.md      # 技能级行为回归场景
+│   └── test_zhuque_check.py  # 脚本单测（不调 API）
 └── scripts/
     ├── zhuque_check.py   # 朱雀文本检测 API 客户端
     └── run_summary.py    # 汇总原始分与每轮分数
